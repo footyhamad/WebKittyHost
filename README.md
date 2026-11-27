@@ -48,7 +48,7 @@ The first tap downloads the WebKitty source snapshot; after that the app hosts o
 
 Tagging a commit (`git tag v1.2 && git push origin v1.2`) makes the GitHub Actions workflow in `.github/workflows/build.yml` compile the APK on Ubuntu and attach `WebKittyHost.apk` to that release. Runs can also be started manually from the Actions tab (`workflow_dispatch`), which uploads the APK as a run artifact.
 
-The APK is signed with a generated debug key, so it installs with an "unknown source" warning — fine for sideloading, not for Play Store distribution.
+The APK is signed with a generated debug key, so it installs with an "unknown source" warning — fine for sideloading, not for Play Store distribution. Each build machine generates its own key, so switching between a release APK and one built locally (or by a fresh CI run) needs the old app uninstalled first, otherwise Android refuses the install as a signature mismatch.
 
 ## Credits
 
