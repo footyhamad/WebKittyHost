@@ -2,6 +2,9 @@ package com.arabpixel.webkittyhost;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.database.Cursor;
+import android.net.Uri;
+import android.provider.DocumentsContract;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -28,6 +31,7 @@ public final class Updater {
     private static final String ZIP_BASE = "https://codeload.github.com/" + REPO + "/zip/";
     private static final String PREFS = "webkitty";
     private static final String USER_AGENT = "WebKittyHost-Android";
+    private static final String STAGING = "webkitty-stage";
 
     private Updater() {
     }
@@ -94,6 +98,11 @@ public final class Updater {
         return new File(webRoot(ctx), "index.html").isFile();
     }
 
+    /** True when the active copy came from a local zip/folder instead of GitHub. */
+    public static boolean isLocal(Context ctx) {
+        return "local".equals(prefs(ctx).getString("source", ""));
+    }
+
     public static String installedSha(Context ctx) {
         return prefs(ctx).getString("sha", "");
     }
@@ -102,6 +111,9 @@ public final class Updater {
         SharedPreferences p = prefs(ctx);
         if (!isInstalled(ctx)) {
             return "Not downloaded yet";
+        }
+        if (isLocal(ctx)) {
+            return "Local build (" + p.getString("date", "?") + ")\nNot tracked against GitHub";
         }
         String sha = p.getString("sha_short", "?");
         String date = p.getString("date", "?");
@@ -116,14 +128,207 @@ public final class Updater {
         long bytes = httpDownload(ZIP_BASE + commit.sha, zip);
         Logs.add("Downloaded " + (bytes / 1024 / 1024) + " MB, unpacking…");
 
-        File staging = new File(ctx.getCacheDir(), "webkitty-stage");
+        File staging = new File(ctx.getCacheDir(), STAGING);
         deleteRecursive(staging);
-        unzip(zip, staging);
+        try (InputStream in = new BufferedInputStream(new FileInputStream(zip))) {
+            unzip(in, staging, true);
+        }
         if (!new File(staging, "index.html").isFile()) {
             deleteRecursive(staging);
             throw new IOException("Archive did not contain index.html");
         }
+        swapIntoPlace(ctx, staging);
+        zip.delete();
 
+        prefs(ctx).edit()
+                .putString("sha", commit.sha)
+                .putString("sha_short", commit.shortSha)
+                .putString("date", commit.date)
+                .putString("message", commit.message)
+                .putString("source", "github")
+                .apply();
+        Logs.add("Source updated to " + commit.shortSha);
+    }
+
+    // ----------------------------------------------------------- local builds
+
+    /** Imports a .zip the user picked. Returns the number of files in the new snapshot. */
+    public static int importZip(Context ctx, Uri uri) throws Exception {
+        File staging = new File(ctx.getCacheDir(), STAGING);
+        deleteRecursive(staging);
+        staging.mkdirs();
+        int files;
+        try (InputStream in = ctx.getContentResolver().openInputStream(uri)) {
+            if (in == null) {
+                throw new IOException("Could not open the selected file");
+            }
+            files = unzip(in, staging, false);
+        }
+        return finishLocalImport(ctx, staging, files);
+    }
+
+    /** Imports a folder the user picked with the system folder picker. */
+    public static int importTree(Context ctx, Uri treeUri) throws Exception {
+        String rootId = DocumentsContract.getTreeDocumentId(treeUri);
+        Uri rootChildren = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, rootId);
+
+        Uri sourceChildren = rootChildren;
+        if (!hasIndexHtml(ctx, rootChildren)) {
+            String onlyDir = singleSubdirectory(ctx, rootChildren);
+            if (onlyDir != null) {
+                Uri nested = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, onlyDir);
+                if (hasIndexHtml(ctx, nested)) {
+                    sourceChildren = nested;
+                }
+            }
+        }
+
+        File staging = new File(ctx.getCacheDir(), STAGING);
+        deleteRecursive(staging);
+        staging.mkdirs();
+        int files = copyChildren(ctx, treeUri, sourceChildren, staging);
+        return finishLocalImport(ctx, staging, files);
+    }
+
+    private static int finishLocalImport(Context ctx, File staging, int files) throws Exception {
+        promoteSingleChild(staging);
+        if (!new File(staging, "index.html").isFile()) {
+            deleteRecursive(staging);
+            throw new IOException("That build has no index.html at its top level");
+        }
+        swapIntoPlace(ctx, staging);
+        prefs(ctx).edit()
+                .putString("sha", "")
+                .putString("sha_short", "local")
+                .putString("date", formatDate(null))
+                .putString("message", "Local build imported")
+                .putString("source", "local")
+                .apply();
+        Logs.add("Loaded a local build (" + files + " files)");
+        return files;
+    }
+
+    /** If the archive/folder wrapped everything in one directory, lift its contents up. */
+    private static void promoteSingleChild(File dir) {
+        if (new File(dir, "index.html").isFile()) {
+            return;
+        }
+        File only = null;
+        File[] children = dir.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                if (child.isDirectory()) {
+                    if (only != null) {
+                        return; // more than one directory: ambiguous, leave it alone
+                    }
+                    only = child;
+                }
+            }
+        }
+        if (only == null || !new File(only, "index.html").isFile()) {
+            return;
+        }
+        File[] inner = only.listFiles();
+        if (inner != null) {
+            for (File file : inner) {
+                file.renameTo(new File(dir, file.getName()));
+            }
+        }
+        deleteRecursive(only);
+    }
+
+    private static boolean hasIndexHtml(Context ctx, Uri childrenUri) {
+        Cursor cursor = ctx.getContentResolver().query(childrenUri,
+                new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME}, null, null, null);
+        if (cursor == null) {
+            return false;
+        }
+        try {
+            while (cursor.moveToNext()) {
+                if ("index.html".equalsIgnoreCase(cursor.getString(0))) {
+                    return true;
+                }
+            }
+        } finally {
+            cursor.close();
+        }
+        return false;
+    }
+
+    private static String singleSubdirectory(Context ctx, Uri childrenUri) {
+        Cursor cursor = ctx.getContentResolver().query(childrenUri, new String[]{
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE},
+                null, null, null);
+        if (cursor == null) {
+            return null;
+        }
+        String dirId = null;
+        int dirCount = 0;
+        try {
+            while (cursor.moveToNext()) {
+                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(cursor.getString(1))) {
+                    dirId = cursor.getString(0);
+                    dirCount++;
+                }
+            }
+        } finally {
+            cursor.close();
+        }
+        return dirCount == 1 ? dirId : null;
+    }
+
+    private static int copyChildren(Context ctx, Uri treeUri, Uri childrenUri, File dest) throws IOException {
+        Cursor cursor = ctx.getContentResolver().query(childrenUri, new String[]{
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE},
+                null, null, null);
+        if (cursor == null) {
+            return 0;
+        }
+        int files = 0;
+        try {
+            while (cursor.moveToNext()) {
+                String docId = cursor.getString(0);
+                String name = cursor.getString(1);
+                String mime = cursor.getString(2);
+                if (name == null || name.isEmpty()) {
+                    continue;
+                }
+                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                    File dir = new File(dest, name);
+                    dir.mkdirs();
+                    files += copyChildren(ctx, treeUri,
+                            DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId), dir);
+                } else {
+                    Uri fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
+                    File out = new File(dest, name);
+                    File parent = out.getParentFile();
+                    if (parent != null) {
+                        parent.mkdirs();
+                    }
+                    try (InputStream in = ctx.getContentResolver().openInputStream(fileUri);
+                         OutputStream fos = new FileOutputStream(out)) {
+                        if (in == null) {
+                            throw new IOException("Could not read " + name);
+                        }
+                        byte[] buffer = new byte[16384];
+                        int read;
+                        while ((read = in.read(buffer)) > 0) {
+                            fos.write(buffer, 0, read);
+                        }
+                    }
+                    files++;
+                }
+            }
+        } finally {
+            cursor.close();
+        }
+        return files;
+    }
+
+    private static void swapIntoPlace(Context ctx, File staging) throws IOException {
         File root = webRoot(ctx);
         File previous = new File(ctx.getFilesDir(), "webkitty-previous");
         deleteRecursive(previous);
@@ -138,15 +343,6 @@ public final class Updater {
             }
         }
         deleteRecursive(previous);
-        zip.delete();
-
-        prefs(ctx).edit()
-                .putString("sha", commit.sha)
-                .putString("sha_short", commit.shortSha)
-                .putString("date", commit.date)
-                .putString("message", commit.message)
-                .apply();
-        Logs.add("Source updated to " + commit.shortSha);
     }
 
     // ----------------------------------------------------------------- HTTP
@@ -211,24 +407,31 @@ public final class Updater {
 
     // ---------------------------------------------------------------- files
 
-    private static void unzip(File zip, File dest) throws IOException {
+    /**
+     * Extracts an archive into {@code dest}. GitHub's codeload archives wrap everything in one
+     * top-level folder, which {@code stripTopFolder} removes; user-picked zips keep their layout.
+     */
+    private static int unzip(InputStream raw, File dest, boolean stripTopFolder) throws IOException {
         String destPath = dest.getCanonicalPath();
         dest.mkdirs();
-        try (ZipInputStream zin = new ZipInputStream(new BufferedInputStream(new FileInputStream(zip)))) {
+        int files = 0;
+        try (ZipInputStream zin = new ZipInputStream(new BufferedInputStream(raw))) {
             ZipEntry entry;
             byte[] buffer = new byte[16384];
             while ((entry = zin.getNextEntry()) != null) {
-                String name = entry.getName();
-                // Archive root is "WebKitty-<ref>/", drop it.
-                int slash = name.indexOf('/');
-                if (slash < 0) {
+                String name = entry.getName().replace('\\', '/');
+                if (stripTopFolder) {
+                    // Archive root is "WebKitty-<ref>/", drop it.
+                    int slash = name.indexOf('/');
+                    if (slash < 0) {
+                        continue;
+                    }
+                    name = name.substring(slash + 1);
+                }
+                if (name.isEmpty() || name.startsWith("/") || name.contains("../")) {
                     continue;
                 }
-                String relative = name.substring(slash + 1);
-                if (relative.isEmpty()) {
-                    continue;
-                }
-                File out = new File(dest, relative);
+                File out = new File(dest, name);
                 if (!out.getCanonicalPath().startsWith(destPath)) {
                     continue; // zip-slip guard
                 }
@@ -246,8 +449,10 @@ public final class Updater {
                         fos.write(buffer, 0, read);
                     }
                 }
+                files++;
             }
         }
+        return files;
     }
 
     public static void deleteRecursive(File file) {
@@ -271,9 +476,15 @@ public final class Updater {
 
     private static String formatDate(String iso) {
         if (iso == null || iso.length() < 16) {
-            return iso == null ? "" : iso;
+            return iso == null ? today() : iso;
         }
         // "2026-11-25T13:46:07Z" -> "2026-11-25 13:46"
         return iso.substring(0, 10) + " " + iso.substring(11, 16);
+    }
+
+    private static String today() {
+        java.text.SimpleDateFormat format = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm",
+                java.util.Locale.US);
+        return format.format(new java.util.Date());
     }
 }

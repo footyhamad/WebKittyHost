@@ -181,6 +181,19 @@
                 android:textSize="14sp" />
 
             <TextView
+                android:id="@+id/local_button"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/bg_secondary"
+                android:gravity="center"
+                android:paddingTop="11dp"
+                android:paddingBottom="11dp"
+                android:text="Load a local build…"
+                android:textColor="@color/text"
+                android:textSize="14sp" />
+
+            <TextView
                 android:id="@+id/whats_new_text"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -217,6 +230,16 @@
                 android:textColor="@color/text_dim"
                 android:textSize="11sp" />
         </LinearLayout>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="26dp"
+            android:gravity="center"
+            android:letterSpacing="0.06"
+            android:text="made by Null"
+            android:textColor="@color/text_dim"
+            android:textSize="11sp" />
 
     </LinearLayout>
 </ScrollView>

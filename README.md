@@ -8,6 +8,7 @@ Android app that mirrors [ArabPixel/WebKitty](https://github.com/ArabPixel/WebKi
 - **Shows the address to type** on the PS4, e.g. `192.168.1.15:8080`, with a copy button.
 - **No port number when possible** — the server tries port 80 first, so on a rooted/privileged device the address is just `192.168.1.15`. Otherwise it falls back to 8080/8081/8082/8085 and the port is shown in a small chip.
 - **Check for updates** — reads the GitHub commit feed, lists what's new since your installed snapshot, and downloads that exact commit's source archive when you accept.
+- **Load a local build** — import your own copy of the site, either a `.zip` or a whole folder picked with the system picker. The build must have `index.html` at its top level (or inside a single wrapper folder). Local builds are hosted the same way and are shown as "Local build", not tracked against GitHub.
 
 ## Build
 
@@ -43,8 +44,20 @@ adb install -r dist/WebKittyHost.apk
 
 The first tap downloads the WebKitty source snapshot; after that the app hosts offline. Tap **Check for updates** to see new commits and download them.
 
+## Releases
+
+Tagging a commit (`git tag v1.2 && git push origin v1.2`) makes the GitHub Actions workflow in `.github/workflows/build.yml` compile the APK on Ubuntu and attach `WebKittyHost.apk` to that release. Runs can also be started manually from the Actions tab (`workflow_dispatch`), which uploads the APK as a run artifact.
+
+The APK is signed with a generated debug key, so it installs with an "unknown source" warning — fine for sideloading, not for Play Store distribution.
+
+## Credits
+
+- **made by Null** — the Android app in this repository.
+- [WebKitty](https://github.com/ArabPixel/WebKitty) — the exploit page itself, by ArabPixel.
+
 ## Notes
 
 - Requires Android 7.0 (API 24) or newer.
 - The update check talks to the public GitHub API without a token, so it is rate limited to 60 requests per hour per IP — plenty for manual checks.
 - WebKitty itself is the work of ArabPixel; this repository only contains the Android wrapper.
+- Importing a local build replaces the downloaded snapshot; there is no in-app way to switch back other than using **Check for updates** to download a GitHub commit again.

@@ -8,6 +8,7 @@ import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.Resources;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -36,6 +37,10 @@ public class MainActivity extends Activity {
     private TextView logText;
     private Button hostButton;
     private TextView checkButton;
+    private TextView localButton;
+
+    private static final int REQ_ZIP = 1;
+    private static final int REQ_TREE = 2;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
@@ -65,6 +70,7 @@ public class MainActivity extends Activity {
         installedText = findViewById(R.id.installed_text);
         whatsNewText = findViewById(R.id.whats_new_text);
         logText = findViewById(R.id.log_text);
+        localButton = findViewById(R.id.local_button);
         hostButton = findViewById(R.id.host_button);
         checkButton = findViewById(R.id.check_button);
 
@@ -72,6 +78,7 @@ public class MainActivity extends Activity {
 
         hostButton.setOnClickListener(v -> toggleHosting());
         checkButton.setOnClickListener(v -> checkForUpdates());
+        localButton.setOnClickListener(v -> chooseLocalBuild());
         copyButton.setOnClickListener(v -> copyAddress());
         urlText.setOnClickListener(v -> copyAddress());
 
@@ -154,6 +161,67 @@ public class MainActivity extends Activity {
         Toast.makeText(this, "Copied " + address, Toast.LENGTH_SHORT).show();
     }
 
+    // --------------------------------------------------------- local builds
+
+    private void chooseLocalBuild() {
+        if (busy) {
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Load a local build")
+                .setItems(new String[]{"From a .zip file", "From a folder"}, (dialog, which) -> {
+                    if (which == 0) {
+                        pickZip();
+                    } else {
+                        pickFolder();
+                    }
+                })
+                .show();
+    }
+
+    private void pickZip() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                "application/zip", "application/x-zip-compressed", "application/octet-stream"});
+        startActivityForResult(intent, REQ_ZIP);
+    }
+
+    private void pickFolder() {
+        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQ_TREE);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+            return;
+        }
+        Uri uri = data.getData();
+        boolean wasHosting = HostService.isRunning();
+        setBusy(true, "Loading local build…");
+        io.execute(() -> {
+            try {
+                int files = requestCode == REQ_ZIP
+                        ? Updater.importZip(this, uri)
+                        : Updater.importTree(this, uri);
+                ui.post(() -> {
+                    setBusy(false, null);
+                    refreshState();
+                    whatsNewText.setText("Loaded a local build \u2014 " + files + " files.");
+                    Toast.makeText(this, "Local build loaded", Toast.LENGTH_SHORT).show();
+                    if (wasHosting) {
+                        stopService(new Intent(this, HostService.class));
+                        ui.postDelayed(this::startHosting, 400);
+                    }
+                });
+            } catch (Exception e) {
+                ui.post(() -> fail("Import failed", e));
+            }
+        });
+    }
+
     // -------------------------------------------------------------- updates
 
     private void checkForUpdates() {
@@ -177,7 +245,6 @@ public class MainActivity extends Activity {
     }
 
     private void showUpdateDialog(List<Updater.Commit> pending, List<Updater.Commit> all) {
-        boolean installed = Updater.isInstalled(this);
         if (all.isEmpty()) {
             whatsNewText.setText("GitHub returned no commits.");
             return;
@@ -193,8 +260,9 @@ public class MainActivity extends Activity {
             return;
         }
 
+        boolean tracked = !Updater.installedSha(this).isEmpty();
         StringBuilder message = new StringBuilder();
-        message.append(installed ? "New commits since your copy:\n\n" : "Available commits (nothing installed yet):\n\n");
+        message.append(tracked ? "New commits since your copy:\n\n" : "Commits on GitHub:\n\n");
         int shown = Math.min(pending.size(), 12);
         for (int i = 0; i < shown; i++) {
             message.append("\u2022 ").append(pending.get(i).describe()).append("\n\n");
@@ -285,6 +353,7 @@ public class MainActivity extends Activity {
         busy = value;
         hostButton.setEnabled(!value);
         checkButton.setEnabled(!value);
+        localButton.setEnabled(!value);
         copyButton.setEnabled(!value && HostService.isRunning());
         if (status != null) {
             statusText.setText(status);
