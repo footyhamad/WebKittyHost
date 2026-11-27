@@ -46,7 +46,7 @@ The first tap downloads the WebKitty source snapshot; after that the app hosts o
 
 ## Credits
 
-- **made by Null** — the Android app in this repository.
+- **Null** — the Android app in this repository.
 - [WebKitty](https://github.com/ArabPixel/WebKitty) — the exploit page itself, by ArabPixel.
 
 ## Notes
