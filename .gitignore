@@ -1,0 +1,15 @@
+# Build output
+.build/
+dist/
+build/
+.gradle/
+local.properties
+*.apk
+*.idsig
+*.keystore
+*.jks
+
+# IDE
+.idea/
+*.iml
+.DS_Store
