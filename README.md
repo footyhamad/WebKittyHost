@@ -26,7 +26,7 @@ The script compiles resources with `aapt2`, compiles sources with `javac --relea
 dist/WebKittyHost.apk
 ```
 
-Signing uses `.build/debug.keystore` (created on first run, debug key). Override the SDK location with `ANDROID_HOME` and the JDK with `JDK_HOME`.
+Signing uses the checked-in debug keystore `keystore/webkittyhost-debug.keystore`, so local builds and GitHub Actions release APKs share one key: a newer APK installs over an older one and keeps your custom files and snapshot. Override the SDK location with `ANDROID_HOME` and the JDK with `JDK_HOME`.
 
 Gradle files (`settings.gradle`, `build.gradle`) are included if you prefer opening the project in Android Studio.
 

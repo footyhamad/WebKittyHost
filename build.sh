@@ -76,12 +76,17 @@ cp "$OUT/base.apk" "$OUT/unsigned.apk"
 "$BT/zipalign$EXE" -f -p 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
 
 echo "== sign"
-KEYSTORE="$ROOT/.build/debug.keystore"
+# Checked-in debug keystore: local builds and GitHub Actions releases share one signing key,
+# so a newer release APK installs over an older copy and keeps its data.
+KEYSTORE="$ROOT/keystore/webkittyhost-debug.keystore"
 if [ ! -f "$KEYSTORE" ]; then
-  mkdir -p "$ROOT/.build"
-  "$JDK/bin/keytool$EXE" -genkeypair -keystore "$KEYSTORE" -storepass android -keypass android \
-    -alias androiddebugkey -dname "CN=Android Debug,O=Android,C=US" \
-    -keyalg RSA -keysize 2048 -validity 10000 >/dev/null 2>&1
+  KEYSTORE="$ROOT/.build/debug.keystore"
+  if [ ! -f "$KEYSTORE" ]; then
+    mkdir -p "$ROOT/.build"
+    "$JDK/bin/keytool$EXE" -genkeypair -keystore "$KEYSTORE" -storepass android -keypass android \
+      -alias androiddebugkey -dname "CN=Android Debug,O=Android,C=US" \
+      -keyalg RSA -keysize 2048 -validity 10000 >/dev/null 2>&1
+  fi
 fi
 "$JDK/bin/java$EXE" -jar "$BT/lib/apksigner.jar" sign --ks "$KEYSTORE" \
   --ks-pass pass:android --key-pass pass:android \
