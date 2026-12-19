@@ -27,7 +27,9 @@ import java.util.zip.ZipInputStream;
 public final class Updater {
 
     public static final String REPO = "ArabPixel/WebKitty";
+    public static final String APP_REPO = "footyhamad/WebKittyHost";
     private static final String API = "https://api.github.com/repos/" + REPO + "/commits?per_page=50";
+    private static final String APP_RELEASE_API = "https://api.github.com/repos/" + APP_REPO + "/releases/latest";
     private static final String ZIP_BASE = "https://codeload.github.com/" + REPO + "/zip/";
     private static final String PREFS = "webkitty";
     private static final String USER_AGENT = "WebKittyHost-Android";
@@ -71,6 +73,86 @@ public final class Updater {
             commits.add(new Commit(sha, message, formatDate(rawDate)));
         }
         return commits;
+    }
+
+    /** Latest published release of the app itself (this repository). */
+    public static final class AppRelease {
+        public final String tag;
+        public final String version;
+        public final String notes;
+        public final String apkUrl;
+        public final String pageUrl;
+
+        AppRelease(String tag, String notes, String apkUrl, String pageUrl) {
+            this.tag = tag;
+            this.version = tag.startsWith("v") || tag.startsWith("V") ? tag.substring(1) : tag;
+            this.notes = notes;
+            this.apkUrl = apkUrl;
+            this.pageUrl = pageUrl;
+        }
+    }
+
+    public static AppRelease fetchLatestRelease() throws Exception {
+        String body = httpText(APP_RELEASE_API);
+        JSONObject release = new JSONObject(body);
+        String tag = release.optString("tag_name", "").trim();
+        String notes = release.optString("body", "").trim();
+        String pageUrl = release.optString("html_url", "").trim();
+        String apkUrl = "";
+        JSONArray assets = release.optJSONArray("assets");
+        if (assets != null) {
+            for (int i = 0; i < assets.length(); i++) {
+                JSONObject asset = assets.getJSONObject(i);
+                String name = asset.optString("name", "");
+                if (name.toLowerCase(java.util.Locale.US).endsWith(".apk")) {
+                    apkUrl = asset.optString("browser_download_url", "").trim();
+                    if (name.equalsIgnoreCase("WebKittyHost.apk")) {
+                        break;
+                    }
+                }
+            }
+        }
+        if (tag.isEmpty()) {
+            throw new IOException("Latest release on GitHub has no version tag");
+        }
+        return new AppRelease(tag, notes, apkUrl, pageUrl);
+    }
+
+    /** True when version {@code latest} is higher than {@code current}, e.g. "v1.4" over "1.3". */
+    public static boolean isNewer(String latest, String current) {
+        int[] a = versionParts(latest);
+        int[] b = versionParts(current);
+        int length = Math.max(a.length, b.length);
+        for (int i = 0; i < length; i++) {
+            int x = i < a.length ? a[i] : 0;
+            int y = i < b.length ? b[i] : 0;
+            if (x != y) {
+                return x > y;
+            }
+        }
+        return false;
+    }
+
+    private static int[] versionParts(String version) {
+        String text = version == null ? "" : version.trim();
+        if (text.startsWith("v") || text.startsWith("V")) {
+            text = text.substring(1);
+        }
+        String[] pieces = text.split("\\.");
+        int[] parts = new int[pieces.length];
+        for (int i = 0; i < pieces.length; i++) {
+            String digits = pieces[i];
+            int end = 0;
+            while (end < digits.length() && Character.isDigit(digits.charAt(end))) {
+                end++;
+            }
+            try {
+                parts[i] = end == 0 ? 0 : Integer.parseInt(digits.substring(0, end));
+            } catch (NumberFormatException e) {
+                parts[i] = 0;
+            }
+        }
+        return parts;
     }
 
     /** Commits newer than the installed snapshot, newest first. */
@@ -148,6 +230,12 @@ public final class Updater {
                 .putString("source", "github")
                 .apply();
         Logs.add("Source updated to " + commit.shortSha);
+        // Custom payloads and HENs live in filesDir/custom, outside the web snapshot, so the
+        // swap above cannot remove them. The server injects them into the new source on the fly.
+        String kept = Customs.keptNote(ctx);
+        if (!kept.isEmpty()) {
+            Logs.add(kept + " in " + commit.shortSha);
+        }
     }
 
     // ----------------------------------------------------------- local builds
@@ -205,6 +293,10 @@ public final class Updater {
                 .putString("source", "local")
                 .apply();
         Logs.add("Loaded a local build (" + files + " files)");
+        String kept = Customs.keptNote(ctx);
+        if (!kept.isEmpty()) {
+            Logs.add(kept + " in the local build");
+        }
         return files;
     }
 
@@ -351,6 +443,13 @@ public final class Updater {
         HttpURLConnection conn = open(url);
         try {
             int code = conn.getResponseCode();
+            if (code == 403 || code == 429) {
+                throw new IOException("GitHub refused the request (HTTP " + code
+                        + "). The rate limit may be reached \u2014 try again later.");
+            }
+            if (code == 404) {
+                throw new IOException("Nothing found on GitHub (HTTP 404).");
+            }
             if (code != 200) {
                 throw new IOException("GitHub returned HTTP " + code);
             }

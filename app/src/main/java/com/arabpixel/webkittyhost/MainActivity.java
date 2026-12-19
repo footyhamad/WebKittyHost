@@ -8,17 +8,25 @@ import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.Resources;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.OpenableColumns;
 import android.text.method.ScrollingMovementMethod;
 import android.view.View;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -38,9 +46,16 @@ public class MainActivity extends Activity {
     private Button hostButton;
     private TextView checkButton;
     private TextView localButton;
+    private TextView customPayloadButton;
+    private TextView customHenButton;
+    private TextView customText;
+    private TextView appVersionText;
+    private TextView appUpdateButton;
 
     private static final int REQ_ZIP = 1;
     private static final int REQ_TREE = 2;
+    private static final int REQ_CUSTOM_PAYLOAD = 3;
+    private static final int REQ_CUSTOM_HEN = 4;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
@@ -71,6 +86,11 @@ public class MainActivity extends Activity {
         whatsNewText = findViewById(R.id.whats_new_text);
         logText = findViewById(R.id.log_text);
         localButton = findViewById(R.id.local_button);
+        customPayloadButton = findViewById(R.id.custom_payload_button);
+        customHenButton = findViewById(R.id.custom_hen_button);
+        customText = findViewById(R.id.custom_text);
+        appVersionText = findViewById(R.id.app_version_text);
+        appUpdateButton = findViewById(R.id.app_update_button);
         hostButton = findViewById(R.id.host_button);
         checkButton = findViewById(R.id.check_button);
 
@@ -79,9 +99,14 @@ public class MainActivity extends Activity {
         hostButton.setOnClickListener(v -> toggleHosting());
         checkButton.setOnClickListener(v -> checkForUpdates());
         localButton.setOnClickListener(v -> chooseLocalBuild());
+        customPayloadButton.setOnClickListener(v -> pickCustomFile(REQ_CUSTOM_PAYLOAD));
+        customHenButton.setOnClickListener(v -> pickCustomFile(REQ_CUSTOM_HEN));
+        customText.setOnClickListener(v -> manageCustoms());
+        appUpdateButton.setOnClickListener(v -> checkAppUpdate());
         copyButton.setOnClickListener(v -> copyAddress());
         urlText.setOnClickListener(v -> copyAddress());
 
+        appVersionText.setText("Version v" + currentVersion());
         askNotificationPermission();
     }
 
@@ -199,6 +224,10 @@ public class MainActivity extends Activity {
             return;
         }
         Uri uri = data.getData();
+        if (requestCode == REQ_CUSTOM_PAYLOAD || requestCode == REQ_CUSTOM_HEN) {
+            handleCustomPick(requestCode, uri);
+            return;
+        }
         boolean wasHosting = HostService.isRunning();
         setBusy(true, "Loading local build…");
         io.execute(() -> {
@@ -209,7 +238,9 @@ public class MainActivity extends Activity {
                 ui.post(() -> {
                     setBusy(false, null);
                     refreshState();
-                    whatsNewText.setText("Loaded a local build \u2014 " + files + " files.");
+                    String kept = Customs.keptNote(this);
+                    whatsNewText.setText("Loaded a local build \u2014 " + files + " files."
+                            + (kept.isEmpty() ? "" : "\n" + kept + " in the build."));
                     Toast.makeText(this, "Local build loaded", Toast.LENGTH_SHORT).show();
                     if (wasHosting) {
                         stopService(new Intent(this, HostService.class));
@@ -218,6 +249,223 @@ public class MainActivity extends Activity {
                 });
             } catch (Exception e) {
                 ui.post(() -> fail("Import failed", e));
+            }
+        });
+    }
+
+    // ------------------------------------------------------ custom payloads
+
+    private void pickCustomFile(int requestCode) {
+        if (busy) {
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        startActivityForResult(intent, requestCode);
+    }
+
+    private String displayName(Uri uri) {
+        String name = null;
+        Cursor cursor = getContentResolver().query(uri,
+                new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null);
+        if (cursor != null) {
+            try {
+                if (cursor.moveToFirst()) {
+                    name = cursor.getString(0);
+                }
+            } finally {
+                cursor.close();
+            }
+        }
+        if (name == null || name.isEmpty()) {
+            name = uri.getLastPathSegment();
+        }
+        return name == null ? "" : name;
+    }
+
+    private void handleCustomPick(int requestCode, Uri uri) {
+        String displayName = displayName(uri);
+        String ext = Customs.extensionOf(displayName);
+        boolean hen = requestCode == REQ_CUSTOM_HEN;
+        if (hen && !"bin".equals(ext)) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Unsupported file")
+                    .setMessage("Pick a .bin file for a HEN.")
+                    .setPositiveButton("OK", null)
+                    .show();
+            return;
+        }
+        if (!hen && !"bin".equals(ext) && !"elf".equals(ext)) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Unsupported file")
+                    .setMessage("Pick a .bin or .elf file for a payload.")
+                    .setPositiveButton("OK", null)
+                    .show();
+            return;
+        }
+        if (hen) {
+            promptCustomHen(uri, displayName);
+        } else {
+            promptCustomPayload(uri, displayName);
+        }
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private EditText addField(LinearLayout box, String hint, String value) {
+        EditText edit = new EditText(this);
+        edit.setHint(hint);
+        edit.setText(value);
+        edit.setSingleLine(true);
+        box.addView(edit, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        return edit;
+    }
+
+    private void promptCustomPayload(Uri uri, String displayName) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(20);
+        box.setPadding(pad, dp(12), pad, 0);
+        final EditText nameField = addField(box, "Name shown on the PS4", Customs.baseName(displayName));
+        final EditText authorField = addField(box, "Author", "Custom");
+        final EditText descField = addField(box, "Description", "Custom payload");
+        TextView categoryHint = new TextView(this);
+        categoryHint.setText("Payloads tab:");
+        categoryHint.setPadding(0, dp(10), 0, dp(4));
+        box.addView(categoryHint);
+        final Spinner categorySpinner = new Spinner(this);
+        final String[] categories = Customs.categories();
+        String[] labels = new String[categories.length];
+        for (int i = 0; i < categories.length; i++) {
+            labels[i] = Customs.categoryLabel(categories[i]);
+        }
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(
+                this, android.R.layout.simple_spinner_item, labels);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        categorySpinner.setAdapter(adapter);
+        box.addView(categorySpinner);
+
+        ScrollView scroller = new ScrollView(this);
+        scroller.addView(box);
+        new AlertDialog.Builder(this)
+                .setTitle("Add custom payload")
+                .setView(scroller)
+                .setPositiveButton("Add", (dialog, which) -> {
+                    String category = categories[Math.max(0, categorySpinner.getSelectedItemPosition())];
+                    addCustomPayload(uri, displayName, nameField.getText().toString(),
+                            authorField.getText().toString(), descField.getText().toString(), category);
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void promptCustomHen(Uri uri, String displayName) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(20);
+        box.setPadding(pad, dp(12), pad, 0);
+        final EditText nameField = addField(box, "Name shown on the PS4", Customs.baseName(displayName));
+        new AlertDialog.Builder(this)
+                .setTitle("Add custom HEN")
+                .setMessage("Shows under Custom in the HEN flavor list on the PS4.")
+                .setView(box)
+                .setPositiveButton("Add", (dialog, which) ->
+                        addCustomHen(uri, displayName, nameField.getText().toString()))
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void addCustomPayload(Uri uri, String displayName, String name, String author,
+                                  String description, String category) {
+        setBusy(true, "Adding custom payload\u2026");
+        io.execute(() -> {
+            try {
+                Customs.addPayload(this, uri, displayName, name, author, description, category, "");
+                ui.post(() -> {
+                    setBusy(false, null);
+                    refreshState();
+                    Toast.makeText(this, "Added. Reload the PS4 page to see it.", Toast.LENGTH_LONG).show();
+                });
+            } catch (Exception e) {
+                ui.post(() -> fail("Could not add payload", e));
+            }
+        });
+    }
+
+    private void addCustomHen(Uri uri, String displayName, String name) {
+        setBusy(true, "Adding custom HEN\u2026");
+        io.execute(() -> {
+            try {
+                Customs.addHen(this, uri, displayName, name);
+                ui.post(() -> {
+                    setBusy(false, null);
+                    refreshState();
+                    Toast.makeText(this, "Added. Reload the PS4 page to see it.", Toast.LENGTH_LONG).show();
+                });
+            } catch (Exception e) {
+                ui.post(() -> fail("Could not add HEN", e));
+            }
+        });
+    }
+
+    private void manageCustoms() {
+        if (busy) {
+            return;
+        }
+        Customs.Data data = Customs.load(Customs.dir(this));
+        if (data.isEmpty()) {
+            Toast.makeText(this, "Tap an add button to add a custom file", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final List<String> labels = new ArrayList<>();
+        final List<String> kinds = new ArrayList<>();
+        final List<String> ids = new ArrayList<>();
+        for (Customs.Payload p : data.payloads) {
+            labels.add("Payload: " + p.name + " (" + Customs.categoryLabel(p.category) + ")");
+            kinds.add("p");
+            ids.add(p.id);
+        }
+        for (Customs.Hen h : data.hens) {
+            labels.add("HEN: " + h.name);
+            kinds.add("h");
+            ids.add(h.id);
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Tap one to remove it")
+                .setItems(labels.toArray(new String[0]), (dialog, which) -> {
+                    final String kind = kinds.get(which);
+                    final String id = ids.get(which);
+                    final String label = labels.get(which);
+                    new AlertDialog.Builder(this)
+                            .setTitle("Remove custom file?")
+                            .setMessage(label)
+                            .setPositiveButton("Remove", (d, w) -> removeCustom("h".equals(kind), id))
+                            .setNegativeButton("Cancel", null)
+                            .show();
+                })
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    private void removeCustom(boolean hen, String id) {
+        setBusy(true, "Removing\u2026");
+        io.execute(() -> {
+            try {
+                Customs.remove(this, hen, id);
+                ui.post(() -> {
+                    setBusy(false, null);
+                    refreshState();
+                    Toast.makeText(this, "Removed", Toast.LENGTH_SHORT).show();
+                    if (!Customs.load(Customs.dir(this)).isEmpty()) {
+                        manageCustoms();
+                    }
+                });
+            } catch (Exception e) {
+                ui.post(() -> fail("Could not remove", e));
             }
         });
     }
@@ -281,6 +529,76 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    private String currentVersion() {
+        try {
+            String name = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            return name == null || name.isEmpty() ? "?" : name;
+        } catch (Exception e) {
+            return "?";
+        }
+    }
+
+    private void checkAppUpdate() {
+        if (busy) {
+            return;
+        }
+        final String current = currentVersion();
+        setBusy(true, "Checking GitHub for app updates\u2026");
+        Logs.add("Checking " + Updater.APP_REPO + " for app updates");
+        io.execute(() -> {
+            try {
+                Updater.AppRelease release = Updater.fetchLatestRelease();
+                ui.post(() -> {
+                    setBusy(false, null);
+                    refreshState();
+                    showAppUpdateDialog(release, current);
+                });
+            } catch (Exception e) {
+                ui.post(() -> fail("App update check failed", e));
+            }
+        });
+    }
+
+    private void showAppUpdateDialog(Updater.AppRelease release, String current) {
+        if (!Updater.isNewer(release.version, current)) {
+            Logs.add("App is up to date at v" + current);
+            new AlertDialog.Builder(this)
+                    .setTitle("App is up to date")
+                    .setMessage("You have v" + current + ". Latest release is " + release.tag + ".")
+                    .setPositiveButton("OK", null)
+                    .show();
+            return;
+        }
+        String link = !release.apkUrl.isEmpty() ? release.apkUrl : release.pageUrl;
+        StringBuilder message = new StringBuilder();
+        message.append("You have v").append(current).append(". Latest is ").append(release.tag).append(".");
+        if (!release.notes.isEmpty()) {
+            String notes = release.notes.length() > 500
+                    ? release.notes.substring(0, 500) + "\u2026"
+                    : release.notes;
+            message.append("\n\n").append(notes);
+        }
+        Logs.add("App update available: " + release.tag);
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                .setTitle("App update available")
+                .setMessage(message.toString())
+                .setNegativeButton("Later", null);
+        if (!link.isEmpty()) {
+            builder.setPositiveButton("Open download", (dialog, which) -> openUrl(link));
+        } else {
+            builder.setPositiveButton("OK", null);
+        }
+        builder.show();
+    }
+
+    private void openUrl(String url) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (Exception e) {
+            fail("Could not open the link", e);
+        }
+    }
+
     private void downloadUpdate(Updater.Commit target) {
         boolean wasHosting = HostService.isRunning();
         setBusy(true, "Downloading " + target.shortSha + "…");
@@ -290,7 +608,9 @@ public class MainActivity extends Activity {
                 ui.post(() -> {
                     setBusy(false, null);
                     refreshState();
-                    whatsNewText.setText("Updated to " + target.shortSha + " \u2014 " + target.describe());
+                    String kept = Customs.keptNote(this);
+                    whatsNewText.setText("Updated to " + target.shortSha + " \u2014 " + target.describe()
+                            + (kept.isEmpty() ? "" : "\n" + kept + " in the new version."));
                     Toast.makeText(this, "Updated to " + target.shortSha, Toast.LENGTH_SHORT).show();
                     if (wasHosting) {
                         stopService(new Intent(this, HostService.class));
@@ -342,6 +662,7 @@ public class MainActivity extends Activity {
             hostButton.setTextColor(res.getColor(R.color.on_accent, getTheme()));
         }
         installedText.setText(Updater.installedSummary(this));
+        customText.setText(Customs.summary(this));
     }
 
     private void setCopyEnabled(boolean enabled) {
@@ -353,7 +674,10 @@ public class MainActivity extends Activity {
         busy = value;
         hostButton.setEnabled(!value);
         checkButton.setEnabled(!value);
+        appUpdateButton.setEnabled(!value);
         localButton.setEnabled(!value);
+        customPayloadButton.setEnabled(!value);
+        customHenButton.setEnabled(!value);
         copyButton.setEnabled(!value && HostService.isRunning());
         if (status != null) {
             statusText.setText(status);

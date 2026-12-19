@@ -30,8 +30,8 @@ fi
 OUT="$ROOT/.build/apk"
 DIST="$ROOT/dist"
 PKG="com.arabpixel.webkittyhost"
-VERSION_CODE="${VERSION_CODE:-3}"
-VERSION_NAME="${VERSION_NAME:-1.2}"
+VERSION_CODE="${VERSION_CODE:-5}"
+VERSION_NAME="${VERSION_NAME:-1.4}"
 
 export JAVA_HOME="$JDK"
 export PATH="$JDK/bin:$PATH"

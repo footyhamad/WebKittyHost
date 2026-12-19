@@ -53,9 +53,11 @@ public final class WebKittyServer {
         MIME.put("mp4", "video/mp4");
         MIME.put("xml", "application/xml; charset=utf-8");
         MIME.put("map", "application/json; charset=utf-8");
+        MIME.put("manifest", "text/cache-manifest");
     }
 
     private final File root;
+    private final File customDir;
     private final int port;
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final ExecutorService pool = Executors.newCachedThreadPool();
@@ -64,6 +66,7 @@ public final class WebKittyServer {
 
     public WebKittyServer(File root, int port) {
         this.root = root;
+        this.customDir = new File(root.getParentFile(), "custom");
         this.port = port;
     }
 
@@ -135,13 +138,46 @@ public final class WebKittyServer {
                 writeStatus(out, 405, "Method Not Allowed");
                 return;
             }
-            File file = resolve(target);
+            String rel = cleanPath(target);
+            if (rel == null) {
+                writeStatus(out, 400, "Bad Request");
+                return;
+            }
+            File file;
+            byte[] generated = null;
+            if (rel.startsWith(Customs.VIRTUAL_PREFIX)) {
+                // Custom payloads/HENs live beside the web root, not inside it.
+                String name = rel.substring(Customs.VIRTUAL_PREFIX.length());
+                Customs.Data data = Customs.load(customDir);
+                file = (name.isEmpty() || name.indexOf('/') >= 0 || !Customs.hasFile(data, name))
+                        ? null : new File(customDir, name);
+            } else {
+                file = resolve(rel);
+                if (file != null && file.isFile()) {
+                    if (rel.startsWith("includes/caches/manifest/") && rel.endsWith(".manifest")) {
+                        Customs.Data data = Customs.load(customDir);
+                        if (!data.isEmpty()) {
+                            generated = Customs.patchManifest(readText(file), data).getBytes("UTF-8");
+                        }
+                    } else if (rel.equals("includes/js/payloadsList.js")) {
+                        String extra = Customs.payloadsScript(Customs.load(customDir));
+                        if (extra != null) {
+                            generated = (readText(file) + extra).getBytes("UTF-8");
+                        }
+                    } else if (rel.equals("includes/js/HENs.js")) {
+                        String extra = Customs.hensScript(Customs.load(customDir));
+                        if (extra != null) {
+                            generated = (readText(file) + extra).getBytes("UTF-8");
+                        }
+                    }
+                }
+            }
             if (file == null || !file.isFile()) {
                 Logs.add("404 " + target);
                 writeStatus(out, 404, "Not Found");
                 return;
             }
-            long length = file.length();
+            long length = generated != null ? generated.length : file.length();
             String type = guessType(file.getName());
             String head = "HTTP/1.1 200 OK\r\n"
                     + "Content-Type: " + type + "\r\n"
@@ -151,11 +187,15 @@ public final class WebKittyServer {
                     + "Connection: close\r\n\r\n";
             out.write(head.getBytes("UTF-8"));
             if ("GET".equals(method)) {
-                try (InputStream fileIn = new BufferedInputStream(new FileInputStream(file))) {
-                    byte[] buffer = new byte[16384];
-                    int read;
-                    while ((read = fileIn.read(buffer)) > 0) {
-                        out.write(buffer, 0, read);
+                if (generated != null) {
+                    out.write(generated);
+                } else {
+                    try (InputStream fileIn = new BufferedInputStream(new FileInputStream(file))) {
+                        byte[] buffer = new byte[16384];
+                        int read;
+                        while ((read = fileIn.read(buffer)) > 0) {
+                            out.write(buffer, 0, read);
+                        }
                     }
                 }
             }
@@ -165,19 +205,28 @@ public final class WebKittyServer {
         }
     }
 
-    private File resolve(String target) throws IOException {
+    /** Turns a request target into a clean path relative to the web root. */
+    private static String cleanPath(String target) {
         String path = target;
         int query = path.indexOf('?');
         if (query >= 0) {
             path = path.substring(0, query);
         }
-        path = URLDecoder.decode(path, "UTF-8");
+        try {
+            path = URLDecoder.decode(path, "UTF-8");
+        } catch (Exception e) {
+            return null;
+        }
         if (path.startsWith("/")) {
             path = path.substring(1);
         }
         if (path.isEmpty() || path.endsWith("/")) {
             path = path + "index.html";
         }
+        return path;
+    }
+
+    private File resolve(String path) throws IOException {
         File file = new File(root, path);
         String rootPath = root.getCanonicalPath();
         String filePath = file.getCanonicalPath();
@@ -185,6 +234,18 @@ public final class WebKittyServer {
             return null;
         }
         return file;
+    }
+
+    private static String readText(File file) throws IOException {
+        try (InputStream in = new FileInputStream(file)) {
+            byte[] buffer = new byte[8192];
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            int read;
+            while ((read = in.read(buffer)) > 0) {
+                out.write(buffer, 0, read);
+            }
+            return new String(out.toByteArray(), "UTF-8");
+        }
     }
 
     private static String readLine(InputStream in) throws IOException {
